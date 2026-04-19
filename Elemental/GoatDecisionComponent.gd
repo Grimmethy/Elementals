@@ -12,8 +12,150 @@ var current_state: State = State.WANDERING
 @export var alert_duration: float = 1.0
 @export var cooldown_duration: float = 3.0
 
+@export_group("Flocking")
+## Minimum distance to keep from the player goat.
+@export var min_follow_distance: float = 1.0
+## Maximum distance to allow from the player goat before seeking them.
+@export var max_follow_distance: float = 5.0
+
 var _state_timer: float = 0.0
 var _target_elemental: Elemental = null
+
+var _debug_line: MeshInstance3D
+var _debug_material: StandardMaterial3D
+
+func _ready() -> void:
+	_rng.randomize()
+	if not elemental and get_parent() is Elemental:
+		elemental = get_parent()
+	
+	if elemental:
+		_movement_target = elemental.global_transform.origin
+		if movement_component:
+			movement_component.stuck.connect(_choose_new_target)
+		# Use call_deferred to ensure arena grid is ready
+		call_deferred("_choose_new_target")
+	
+	_setup_debug_line()
+
+func _setup_debug_line() -> void:
+	_debug_line = MeshInstance3D.new()
+	_debug_line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	
+	_debug_material = StandardMaterial3D.new()
+	_debug_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_debug_material.vertex_color_use_as_albedo = true
+	_debug_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	
+	_debug_line.mesh = ImmediateMesh.new()
+	add_child(_debug_line)
+
+func _physics_process(delta: float) -> void:
+	if elemental and elemental.is_stunned():
+		if movement_component:
+			movement_component.apply_gravity(delta)
+			movement_component.stop(delta)
+		return
+	
+	_update_debug_visuals()
+	super._physics_process(delta)
+
+func _update_debug_visuals() -> void:
+	if not _debug_line: return
+	
+	var should_show = Elemental.debug_enabled and not is_controlled
+	_debug_line.visible = should_show
+	
+	if not should_show: return
+	
+	var player = _get_player_goat()
+	if not player: 
+		if _debug_line.mesh is ImmediateMesh:
+			(_debug_line.mesh as ImmediateMesh).clear_surfaces()
+		return
+	
+	var dist = elemental.global_position.distance_to(player.global_position)
+	var color = Color.GREEN
+	if dist < min_follow_distance:
+		color = Color.RED
+	elif dist < max_follow_distance:
+		color = Color.YELLOW
+		
+	var mesh = _debug_line.mesh as ImmediateMesh
+	mesh.clear_surfaces()
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES, _debug_material)
+	mesh.surface_set_color(color)
+	mesh.surface_add_vertex(Vector3.ZERO)
+	mesh.surface_add_vertex(elemental.to_local(player.global_position))
+	mesh.surface_end()
+
+func _get_player_goat() -> GoatElemental:
+	if not elemental or not elemental._arena_grid:
+		return null
+	var target = elemental._arena_grid.current_controlled_elemental
+	if is_instance_valid(target) and target is GoatElemental and target != elemental:
+		return target
+	return null
+
+func _choose_new_target() -> void:
+	if not elemental or not elemental._arena_grid:
+		return
+		
+	var player_goat = _get_player_goat()
+	if not player_goat:
+		super._choose_new_target()
+		return
+		
+	elemental._update_tile_below()
+	var ground_tile = elemental._ground_tile
+	if not ground_tile:
+		super._choose_new_target()
+		return
+
+	var dist_to_player = elemental.global_position.distance_to(player_goat.global_position)
+	var ground_y = elemental._arena_grid._get_tile_surface_y(ground_tile)
+	
+	# Get valid neighbors
+	var neighbors = elemental._arena_grid._get_neighbors(ground_tile).filter(func(t): 
+		if t == null or t.current_state == TileConstants.State.STONE: return false
+		if t.feature and t.feature is TreeFeature:
+			if t.feature.current_state in [TreeFeature.State.TREE, TreeFeature.State.STUMP, TreeFeature.State.BURNT_STUMP]:
+				return false
+		var ty = elemental._arena_grid._get_tile_surface_y(t)
+		if ty > ground_y + 3.0: return false
+		return true
+	)
+	
+	if neighbors.is_empty():
+		super._choose_new_target()
+		return
+
+	var next_tile: HexTileData = null
+	
+	if dist_to_player > max_follow_distance:
+		# Seek player: pick neighbor closest to player
+		neighbors.sort_custom(func(a, b):
+			return a.position.distance_to(player_goat.global_position) < b.position.distance_to(player_goat.global_position)
+		)
+		next_tile = neighbors[0]
+	elif dist_to_player < min_follow_distance:
+		# Repel/Maintain: pick neighbor further from player
+		neighbors.sort_custom(func(a, b):
+			return a.position.distance_to(player_goat.global_position) > b.position.distance_to(player_goat.global_position)
+		)
+		next_tile = neighbors[0]
+	else:
+		# Random wander within neighbors
+		var candidates = neighbors.filter(func(t): return t != _previous_tile)
+		if candidates.size() > 0:
+			next_tile = candidates[_rng.randi_range(0, candidates.size() - 1)]
+		else:
+			next_tile = neighbors.pick_random()
+
+	if next_tile:
+		_previous_tile = ground_tile
+		_movement_target = next_tile.position
+		_movement_target.y = elemental.global_position.y
 
 func _handle_ai_logic(delta: float) -> void:
 	if not elemental or not elemental._arena_grid or not movement_component:
@@ -21,11 +163,21 @@ func _handle_ai_logic(delta: float) -> void:
 		
 	if is_controlled:
 		return
+		
+	# Reactive Flocking: If we are way too far from the player, force a re-target
+	var player_goat = _get_player_goat()
+	if player_goat and current_state == State.WANDERING:
+		var dist_to_player = elemental.global_position.distance_to(player_goat.global_position)
+		if dist_to_player > max_follow_distance * 1.5:
+			# Force immediate movement update if current target is moving away or too far
+			var target_dist_to_player = _movement_target.distance_to(player_goat.global_position)
+			if target_dist_to_player > max_follow_distance:
+				_choose_new_target()
 
 	# Social rowdiness: speed up if others are nearby
 	var rowdy_bonus = 1.0
 	for other in elemental._arena_grid.elementals:
-		if other is GoatElemental and other != elemental:
+		if is_instance_valid(other) and other is GoatElemental and other != elemental:
 			if other.global_position.distance_to(elemental.global_position) < 8.0:
 				rowdy_bonus += 0.25
 	
@@ -116,20 +268,36 @@ func _find_nearby_elemental() -> Elemental:
 	if not elemental or not elemental._arena_grid:
 		return null
 		
-	var best_target: Elemental = null
-	var min_dist = detection_range
+	var player_goat = _get_player_goat()
+	var possible_targets: Array[Elemental] = []
 	
 	for other in elemental._arena_grid.elementals:
-		if other == elemental:
+		if not is_instance_valid(other) or other == elemental or other is GoatElemental:
 			continue
 		
-		if not is_instance_valid(other) or not other is Elemental:
+		# Only target enemies (non-goats)
+		possible_targets.append(other)
+			
+	if possible_targets.is_empty():
+		return null
+		
+	var best_target: Elemental = null
+	var min_score = 1e9
+	
+	for target in possible_targets:
+		var dist_to_self = elemental.global_position.distance_to(target.global_position)
+		var dist_from_player = player_goat.global_position.distance_to(target.global_position) if player_goat else 1e9
+		
+		# Candidate if near me OR near the player (herd awareness)
+		if dist_to_self > detection_range and dist_from_player > detection_range:
 			continue
 			
-		var dist = elemental.global_position.distance_to(other.global_position)
-		if dist < min_dist:
-			min_dist = dist
-			best_target = other
+		# Seek target near player first
+		var score = dist_to_self + (dist_from_player * 0.5)
+			
+		if score < min_score:
+			min_score = score
+			best_target = target
 			
 	return best_target
 
