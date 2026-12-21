@@ -96,7 +96,7 @@ func _set_character_sprite() -> void:
 		"farmer":
 			sprite.texture = preload("res://assets/BigImages/Farmer.png")
 		"goat":
-			sprite.texture = preload("res://assets/BigImages/Screaming Goat.png")
+			sprite.texture = preload("res://assets/BigImages/Goat Banner.png")
 		"goblin":
 			sprite.texture = preload("res://assets/BigImages/NastyGobbo.png")
 		"fire":
