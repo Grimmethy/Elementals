@@ -1,6 +1,10 @@
 # elementals: repo map
 
 <!-- wiki-index:start -->
+## Written about this repo
+
+- [[doc/agents/codebase-map]]
+
 ## Areas
 
 - [[doc/index/elementals-root|./]] -- 36 files
@@ -657,6 +661,7 @@
 - [[doc/index/elementals-assets-terrain3d-demo-textures|assets/terrain3d_demo/textures/]] -- 9 files
 - [[doc/index/elementals-creatures-definitions|creatures/definitions/]] -- 1 file
 - [[doc/index/elementals-demo|demo/]] -- 26 files
+- [[doc/index/elementals-docs-agents|docs/agents/]] -- 1 file
 - [[doc/index/elementals-scenes-actors|scenes/actors/]] -- 9 files
 - [[doc/index/elementals-scenes-actors-models|scenes/actors/models/]] -- 4 files
 - [[doc/index/elementals-scenes-projectiles|scenes/projectiles/]] -- 11 files
